@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
 import yaml
+
+_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 
 _ALLOWED_PAYERS_BY_COUNTRY = {
     "US": {"BCBS", "AETNA"},
@@ -27,7 +30,10 @@ def _policy_path_for_country(country: str) -> str:
 
 @lru_cache(maxsize=8)
 def _load_policy_yaml(path: str) -> Dict[str, Any]:
-    with open(path, "r", encoding="utf-8") as f:
+    candidate = Path(path)
+    if not candidate.is_file():
+        candidate = _PACKAGE_ROOT / path
+    with open(candidate, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     if not isinstance(data, dict):
         return {}

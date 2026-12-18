@@ -20,25 +20,92 @@ try:
     from core.conflicts import derive_conflicts as quest_derive_conflicts  # noqa: E402
     QUEST_AVAILABLE = True
 except ModuleNotFoundError:
+    from types import SimpleNamespace  # noqa: E402
+    import yaml  # noqa: E402
+
     QUEST_AVAILABLE = False
+    _PACKAGE_ROOT = Path(__file__).resolve().parent
 
     class Policy:  # type: ignore[no-redef]
-        pass
+        """Standalone deterministic policy object when QuEST core is not mounted."""
 
-    def load_policy(*a, **kw):
-        raise RuntimeError("QuEST core not available — set QUEST_ROOT env var")
+        def __init__(self, data: dict):
+            self.raw = data or {}
+            self.policy_version = str(self.raw.get("policy_version", "standalone/1.0.0"))
+            self.spec_version = str(self.raw.get("spec_version", "payer_proof/v1"))
+            thresholds = self.raw.get("stage1_thresholds") or {}
+            self.cov_min = float(thresholds.get("COV_MIN", 1.0))
+            self.con_max = float(thresholds.get("CON_MAX", 0.0))
+            self.prov_min = float(thresholds.get("PROV_MIN", 0.85))
+            self.required_fields = [
+                SimpleNamespace(
+                    name=str(item.get("name", "")),
+                    weight=float(item.get("weight", 1.0)),
+                )
+                for item in (self.raw.get("required_fields") or [])
+                if isinstance(item, dict) and item.get("name")
+            ]
+            self.conflict_rules = [
+                SimpleNamespace(id=str(item.get("id", "")))
+                for item in (self.raw.get("conflict_rules") or [])
+                if isinstance(item, dict) and item.get("id")
+            ]
+            self.provenance_sources = [
+                SimpleNamespace(
+                    id=str(item.get("id", "")),
+                    rho=float(item.get("rho", 0.0)),
+                )
+                for item in (self.raw.get("provenance_sources") or [])
+                if isinstance(item, dict) and item.get("id")
+            ]
+            self.country_codes = list(self.raw.get("country_codes") or [])
 
-    def coverage_score(*a, **kw):
-        raise RuntimeError("QuEST core not available — set QUEST_ROOT env var")
+    def load_policy(path):  # type: ignore[no-redef]
+        candidate = Path(path)
+        if not candidate.is_file():
+            candidate = _PACKAGE_ROOT / path
+        with open(candidate, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return Policy(data)
 
-    def conflict_score(*a, **kw):
-        raise RuntimeError("QuEST core not available — set QUEST_ROOT env var")
+    def coverage_score(policy, fields):  # type: ignore[no-redef]
+        f = fields or {}
+        total_weight = 0.0
+        met_weight = 0.0
+        missing = []
+        for rf in getattr(policy, "required_fields", []):
+            w = float(getattr(rf, "weight", 1.0))
+            total_weight += w
+            val = f.get(rf.name)
+            if val is not None and str(val).strip() != "":
+                met_weight += w
+            else:
+                missing.append(rf.name)
+        score = round(met_weight / total_weight, 6) if total_weight > 0 else 1.0
+        return score, missing
 
-    def provenance_score(*a, **kw):
-        raise RuntimeError("QuEST core not available — set QUEST_ROOT env var")
+    def conflict_score(policy, active_conflicts):  # type: ignore[no-redef]
+        known = {r.id for r in getattr(policy, "conflict_rules", [])}
+        triggered = sorted(c for c in set(active_conflicts or []) if c in known)
+        return float(len(triggered)), triggered
 
-    def quest_derive_conflicts(*a, **kw):
-        raise RuntimeError("QuEST core not available — set QUEST_ROOT env var")
+    def provenance_score(policy, evidence):  # type: ignore[no-redef]
+        rho_map = {
+            s.id: float(s.rho)
+            for s in getattr(policy, "provenance_sources", [])
+        }
+        valid_ev = [
+            ev
+            for ev in (evidence or [])
+            if isinstance(ev, dict) and ev.get("field") and ev.get("provenance")
+        ]
+        if not valid_ev:
+            return 0.0
+        total_rho = sum(rho_map.get(str(ev["provenance"]), 0.0) for ev in valid_ev)
+        return round(total_rho / len(valid_ev), 6)
+
+    def quest_derive_conflicts(fields, rule_ids):  # type: ignore[no-redef]
+        return []
 
 
 def _to_float(v, default=0.0):
